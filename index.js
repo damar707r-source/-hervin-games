@@ -41,9 +41,7 @@ const COLORS = {
   black: 0x080808,
   dark: 0x171717,
   white: 0xffffff,
-  gray: 0x999999,
-  red: 0x333333,
-  green: 0x222222
+  gray: 0x999999
 };
 
 function makeId() {
@@ -103,6 +101,37 @@ function playerSelect(customId, players, placeholder) {
 }
 
 // =====================================
+// GIF GENERATOR
+// =====================================
+
+function createGifEncoder(width, height, delay) {
+  const encoder = new GIFEncoder(width, height);
+  const chunks = [];
+
+  const stream = encoder.createReadStream();
+
+  stream.on("data", chunk => chunks.push(chunk));
+
+  const finished = new Promise((resolve, reject) => {
+    stream.on("end", () => {
+      resolve(Buffer.concat(chunks));
+    });
+
+    stream.on("error", reject);
+  });
+
+  encoder.start();
+  encoder.setRepeat(0);
+  encoder.setDelay(delay);
+  encoder.setQuality(10);
+
+  return {
+    encoder,
+    finished
+  };
+}
+
+// =====================================
 // ROULETTE LOBBY
 // =====================================
 
@@ -120,7 +149,9 @@ function rouletteLobbyEmbed(game) {
       `**المشاركون (${game.players.length}/${MAX_PLAYERS}):**\n${players}\n\n` +
       `**التسجيل:** ${game.closed ? "مغلق" : "مفتوح"}`
     )
-    .setFooter({ text: "HERVIN GAMES • Roulette" });
+    .setFooter({
+      text: "HERVIN GAMES • Roulette"
+    });
 }
 
 function rouletteLobbyRows(game) {
@@ -153,12 +184,27 @@ async function refreshLobby(game) {
   if (!game.message) return;
 
   const embed = rouletteLobbyEmbed(game);
-  embed.setImage("attachment://countdown.gif");
 
-  await game.message.edit({
+  if (game.countdownGif) {
+    embed.setImage("attachment://countdown.gif");
+  }
+
+  const payload = {
     embeds: [embed],
     components: rouletteLobbyRows(game)
-  }).catch(() => {});
+  };
+
+  if (game.countdownGif) {
+    payload.files = [
+      new AttachmentBuilder(game.countdownGif, {
+        name: "countdown.gif"
+      })
+    ];
+  }
+
+  await game.message.edit(payload).catch(error => {
+    console.error("Lobby refresh error:", error);
+  });
 }
 
 // =====================================
@@ -166,56 +212,45 @@ async function refreshLobby(game) {
 // =====================================
 
 async function makeCountdownGif() {
-  const width = 600;
-  const height = 180;
+  const width = 480;
+  const height = 160;
 
   const canvas = createCanvas(width, height);
   const ctx = canvas.getContext("2d");
 
-  const encoder = new GIFEncoder(width, height);
-  const chunks = [];
-
-  const stream = encoder.createReadStream();
-
-  stream.on("data", chunk => chunks.push(chunk));
-
-  const finished = new Promise((resolve, reject) => {
-    stream.on("end", () => resolve(Buffer.concat(chunks)));
-    stream.on("error", reject);
-  });
-
-  encoder.start();
-  encoder.setRepeat(0);
-  encoder.setDelay(1000);
-  encoder.setQuality(10);
+  const { encoder, finished } =
+    createGifEncoder(width, height, 1000);
 
   for (let seconds = 60; seconds >= 0; seconds--) {
     ctx.fillStyle = "#080808";
     ctx.fillRect(0, 0, width, height);
 
     ctx.beginPath();
-    ctx.arc(300, 90, 70, 0, Math.PI * 2);
+    ctx.arc(240, 80, 62, 0, Math.PI * 2);
     ctx.fillStyle = "#171717";
     ctx.fill();
 
-    ctx.lineWidth = 8;
+    ctx.lineWidth = 7;
     ctx.strokeStyle = "#ffffff";
 
     ctx.beginPath();
     ctx.arc(
-      300,
-      90,
-      70,
+      240,
+      80,
+      62,
       -Math.PI / 2,
       -Math.PI / 2 + (seconds / 60) * Math.PI * 2
     );
     ctx.stroke();
 
     ctx.fillStyle = "#ffffff";
-    ctx.font = "bold 58px Arial";
+    ctx.font = "bold 52px Arial";
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    ctx.fillText(String(seconds), 300, 90);
+    ctx.fillText(String(seconds), 240, 80);
+
+    // إضافة الإطار إلى GIF
+    encoder.addFrame(ctx);
   }
 
   encoder.finish();
@@ -231,7 +266,9 @@ async function createLobby(message) {
   const channelId = message.channel.id;
 
   if (games.has(channelId)) {
-    return message.reply("⚠️ توجد لعبة روليت نشطة في هذا الروم بالفعل");
+    return message.reply(
+      "⚠️ توجد لعبة روليت نشطة في هذا الروم بالفعل"
+    );
   }
 
   const game = {
@@ -250,6 +287,7 @@ async function createLobby(message) {
     controllerId: null,
     message: null,
     wheelMessage: null,
+    countdownGif: null,
     timer: null,
     channel: message.channel
   };
@@ -257,11 +295,12 @@ async function createLobby(message) {
   games.set(channelId, game);
 
   try {
-    const gif = await makeCountdownGif();
+    game.countdownGif = await makeCountdownGif();
 
-    const attachment = new AttachmentBuilder(gif, {
-      name: "countdown.gif"
-    });
+    const attachment = new AttachmentBuilder(
+      game.countdownGif,
+      { name: "countdown.gif" }
+    );
 
     const embed = rouletteLobbyEmbed(game);
     embed.setImage("attachment://countdown.gif");
@@ -276,6 +315,7 @@ async function createLobby(message) {
       if (game.started || game.ended) return;
 
       game.closed = true;
+
       await refreshLobby(game);
 
       await message.channel.send(
@@ -298,29 +338,122 @@ async function createLobby(message) {
 }
 
 // =====================================
+// DRAW ROULETTE WHEEL FRAME
+// =====================================
+
+function drawWheelFrame(ctx, players, rotation, width, height) {
+  const centerX = width / 2;
+  const centerY = height / 2;
+  const radius = 225;
+
+  ctx.fillStyle = "#080808";
+  ctx.fillRect(0, 0, width, height);
+
+  ctx.save();
+  ctx.translate(centerX, centerY);
+  ctx.rotate(rotation);
+
+  const slice = (Math.PI * 2) / players.length;
+
+  for (let i = 0; i < players.length; i++) {
+    const start = i * slice;
+    const end = start + slice;
+
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.arc(0, 0, radius, start, end);
+    ctx.closePath();
+
+    ctx.fillStyle =
+      i % 2 === 0 ? "#ffffff" : "#171717";
+
+    ctx.fill();
+
+    ctx.strokeStyle = "#080808";
+    ctx.lineWidth = 3;
+    ctx.stroke();
+
+    ctx.save();
+    ctx.rotate(start + slice / 2);
+
+    ctx.textAlign = "right";
+    ctx.textBaseline = "middle";
+
+    ctx.fillStyle =
+      i % 2 === 0 ? "#080808" : "#ffffff";
+
+    ctx.font = "bold 16px Arial";
+
+    let name = playerName(players[i]);
+
+    if (name.length > 15) {
+      name = name.slice(0, 12) + "...";
+    }
+
+    ctx.fillText(name, radius - 18, 0);
+
+    ctx.restore();
+  }
+
+  // مركز العجلة
+  ctx.beginPath();
+  ctx.arc(0, 0, 48, 0, Math.PI * 2);
+  ctx.fillStyle = "#080808";
+  ctx.fill();
+
+  ctx.strokeStyle = "#ffffff";
+  ctx.lineWidth = 5;
+  ctx.stroke();
+
+  ctx.fillStyle = "#ffffff";
+  ctx.font = "bold 17px Arial";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText("HERVIN", 0, 0);
+
+  ctx.restore();
+
+  // مؤشر العجلة
+  ctx.beginPath();
+  ctx.moveTo(centerX, 8);
+  ctx.lineTo(centerX - 19, 39);
+  ctx.lineTo(centerX + 19, 39);
+  ctx.closePath();
+
+  ctx.fillStyle = "#ffffff";
+  ctx.fill();
+
+  ctx.strokeStyle = "#080808";
+  ctx.lineWidth = 2;
+  ctx.stroke();
+}
+
+// =====================================
 // ROULETTE WHEEL GIF
 // =====================================
 
 async function makeWheelGif(players, winnerId) {
-  const width = 600;
-  const height = 600;
+  if (!players || players.length < 2) {
+    throw new Error("Not enough players for wheel");
+  }
+
+  const width = 480;
+  const height = 480;
 
   const canvas = createCanvas(width, height);
   const ctx = canvas.getContext("2d");
 
-  const encoder = new GIFEncoder(width, height);
-  const chunks = [];
+  const { encoder, finished } =
+    createGifEncoder(width, height, 100);
 
-  const stream = encoder.createReadStream();
+  const winnerIndex = players.findIndex(
+    player => player.id === winnerId
+  );
 
-  stream.on("data", chunk => chunks.push(chunk));
+  if (winnerIndex === -1) {
+    throw new Error("Winner not found in wheel");
+  }
 
-  const finished = new Promise((resolve, reject) => {
-    stream.on("end", () => resolve(Buffer.concat(chunks)));
-    stream.on("error", reject);
-  });
-
-  const winnerIndex = players.findIndex(p => p.id === winnerId);
   const slice = (Math.PI * 2) / players.length;
 
   const finalAngle =
@@ -328,87 +461,37 @@ async function makeWheelGif(players, winnerId) {
     (winnerIndex * slice + slice / 2) +
     Math.PI * 2 * 5;
 
-  encoder.start();
-  encoder.setRepeat(0);
-  encoder.setDelay(120);
-  encoder.setQuality(10);
+  const frames = 45;
 
-  for (let frame = 0; frame < 35; frame++) {
-    const progress = frame / 34;
-    const eased = 1 - Math.pow(1 - progress, 3);
+  for (let frame = 0; frame < frames; frame++) {
+    const progress = frame / (frames - 1);
+
+    // تباطؤ تدريجي حتى تتوقف العجلة
+    const eased = 1 - Math.pow(1 - progress, 4);
+
     const rotation = finalAngle * eased;
 
-    ctx.fillStyle = "#080808";
-    ctx.fillRect(0, 0, width, height);
+    drawWheelFrame(
+      ctx,
+      players,
+      rotation,
+      width,
+      height
+    );
 
-    ctx.save();
-    ctx.translate(300, 300);
-    ctx.rotate(rotation);
-
-    for (let i = 0; i < players.length; i++) {
-      const start = i * slice;
-      const end = start + slice;
-
-      ctx.beginPath();
-      ctx.moveTo(0, 0);
-      ctx.arc(0, 0, 235, start, end);
-      ctx.closePath();
-
-      ctx.fillStyle = i % 2 === 0 ? "#ffffff" : "#171717";
-      ctx.fill();
-
-      ctx.strokeStyle = "#000000";
-      ctx.lineWidth = 3;
-      ctx.stroke();
-
-      ctx.save();
-      ctx.rotate(start + slice / 2);
-      ctx.textAlign = "right";
-      ctx.fillStyle = i % 2 === 0 ? "#000000" : "#ffffff";
-      ctx.font = "bold 17px Arial";
-
-      let name = playerName(players[i]);
-
-      if (name.length > 14) {
-        name = name.slice(0, 12) + "...";
-      }
-
-      ctx.fillText(name, 215, 6);
-      ctx.restore();
-    }
-
-    // مركز العجلة
-    ctx.beginPath();
-    ctx.arc(0, 0, 48, 0, Math.PI * 2);
-    ctx.fillStyle = "#080808";
-    ctx.fill();
-
-    ctx.strokeStyle = "#ffffff";
-    ctx.lineWidth = 5;
-    ctx.stroke();
-
-    ctx.fillStyle = "#ffffff";
-    ctx.font = "bold 18px Arial";
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    ctx.fillText("HERVIN", 0, 0);
-
-    ctx.restore();
-
-    // مؤشر العجلة
-    ctx.beginPath();
-    ctx.moveTo(300, 35);
-    ctx.lineTo(280, 5);
-    ctx.lineTo(320, 5);
-    ctx.closePath();
-
-    ctx.fillStyle = "#ffffff";
-    ctx.fill();
+    // إضافة كل إطار إلى GIF
+    encoder.addFrame(ctx);
   }
 
   encoder.finish();
 
-  return finished;
+  const gifBuffer = await finished;
+
+  if (!gifBuffer || gifBuffer.length === 0) {
+    throw new Error("Generated wheel GIF is empty");
+  }
+
+  return gifBuffer;
 }
 
 // =====================================
@@ -461,6 +544,7 @@ async function spinRoulette(game) {
   if (alivePlayers.length <= 1) {
     game.ended = true;
     game.waitingForChoice = false;
+
     clearGameTimer(game);
 
     const winner = alivePlayers[0];
@@ -483,13 +567,18 @@ async function spinRoulette(game) {
   }
 
   const controller =
-    alivePlayers[Math.floor(Math.random() * alivePlayers.length)];
+    alivePlayers[
+      Math.floor(Math.random() * alivePlayers.length)
+    ];
 
   game.controllerId = controller.id;
   game.waitingForChoice = true;
 
   try {
-    const gif = await makeWheelGif(alivePlayers, controller.id);
+    const gif = await makeWheelGif(
+      alivePlayers,
+      controller.id
+    );
 
     const attachment = new AttachmentBuilder(gif, {
       name: "roulette-wheel.gif"
@@ -521,10 +610,11 @@ async function spinRoulette(game) {
 
   } catch (error) {
     console.error("Wheel error:", error);
+
     game.waitingForChoice = false;
 
     await game.channel.send(
-      "حدث خطأ أثناء تشغيل العجلة، حاول بدء اللعبة من جديد"
+      "❌ تعذر إنشاء صورة العجلة المتحركة. راجع Logs."
     ).catch(() => {});
   }
 }
@@ -534,8 +624,15 @@ async function spinRoulette(game) {
 // =====================================
 
 async function openRouletteControl(interaction, game) {
-  if (!game.started || game.ended || !game.waitingForChoice) {
-    return replyPrivate(interaction, "لا توجد جولة اختيار نشطة الآن");
+  if (
+    !game.started ||
+    game.ended ||
+    !game.waitingForChoice
+  ) {
+    return replyPrivate(
+      interaction,
+      "لا توجد جولة اختيار نشطة الآن"
+    );
   }
 
   if (interaction.user.id !== game.controllerId) {
@@ -551,7 +648,10 @@ async function openRouletteControl(interaction, game) {
   );
 
   if (!targets.length) {
-    return replyPrivate(interaction, "لا يوجد لاعبون متاحون للإقصاء");
+    return replyPrivate(
+      interaction,
+      "لا يوجد لاعبون متاحون للإقصاء"
+    );
   }
 
   return replyPrivate(
@@ -577,7 +677,10 @@ async function eliminateRoulettePlayer(interaction, game) {
     interaction.user.id !== game.controllerId ||
     game.processing
   ) {
-    return replyPrivate(interaction, "❌ لا تملك صلاحية الاختيار");
+    return replyPrivate(
+      interaction,
+      "❌ لا تملك صلاحية الاختيار"
+    );
   }
 
   const targetId = interaction.values[0];
@@ -586,12 +689,18 @@ async function eliminateRoulettePlayer(interaction, game) {
     !game.alive.includes(targetId) ||
     targetId === game.controllerId
   ) {
-    return replyPrivate(interaction, "هذا اللاعب غير متاح للاختيار");
+    return replyPrivate(
+      interaction,
+      "هذا اللاعب غير متاح للاختيار"
+    );
   }
 
   game.processing = true;
   game.waitingForChoice = false;
-  game.alive = game.alive.filter(id => id !== targetId);
+
+  game.alive = game.alive.filter(
+    id => id !== targetId
+  );
 
   await interaction.update({
     content: `✅ تم اختيار <@${targetId}> للإقصاء`,
@@ -607,7 +716,7 @@ async function eliminateRoulettePlayer(interaction, game) {
   await game.channel.send({
     embeds: [
       new EmbedBuilder()
-        .setColor(COLORS.red)
+        .setColor(COLORS.gray)
         .setTitle("🚪 تم إقصاء لاعب")
         .setDescription(
           `المتحكم <@${game.controllerId}> اختار إقصاء <@${targetId}>`
@@ -626,11 +735,15 @@ async function eliminateRoulettePlayer(interaction, game) {
 
 client.on("interactionCreate", async interaction => {
   try {
-    if (!interaction.isButton() && !interaction.isStringSelectMenu()) {
+    if (
+      !interaction.isButton() &&
+      !interaction.isStringSelectMenu()
+    ) {
       return;
     }
 
     const parts = interaction.customId.split(":");
+
     const type = parts[0];
     const action = parts[1];
     const channelId = parts[2];
@@ -640,22 +753,32 @@ client.on("interactionCreate", async interaction => {
     const game = getGame(channelId);
 
     if (!game || game.type !== "roulette") {
-      return replyPrivate(interaction, "انتهت اللعبة أو لم تعد موجودة");
+      return replyPrivate(
+        interaction,
+        "انتهت اللعبة أو لم تعد موجودة"
+      );
     }
-
-    // =================================
-    // ROULETTE BUTTONS
-    // =================================
 
     if (interaction.isButton()) {
 
+      // دخول اللعبة
       if (action === "join") {
         if (game.started || game.closed) {
-          return replyPrivate(interaction, "التسجيل مغلق");
+          return replyPrivate(
+            interaction,
+            "التسجيل مغلق"
+          );
         }
 
-        if (game.players.some(p => p.id === interaction.user.id)) {
-          return replyPrivate(interaction, "أنت مسجل بالفعل");
+        if (
+          game.players.some(
+            player => player.id === interaction.user.id
+          )
+        ) {
+          return replyPrivate(
+            interaction,
+            "أنت مسجل بالفعل"
+          );
         }
 
         if (game.players.length >= MAX_PLAYERS) {
@@ -672,9 +795,13 @@ client.on("interactionCreate", async interaction => {
 
         await refreshLobby(game);
 
-        return replyPrivate(interaction, "✅ دخلت الروليت");
+        return replyPrivate(
+          interaction,
+          "✅ دخلت الروليت"
+        );
       }
 
+      // الخروج من اللعبة
       if (action === "leave") {
         if (game.started) {
           return replyPrivate(
@@ -685,12 +812,15 @@ client.on("interactionCreate", async interaction => {
 
         const before = game.players.length;
 
-        game.players = game.players.filter(p =>
-          p.id !== interaction.user.id
+        game.players = game.players.filter(
+          player => player.id !== interaction.user.id
         );
 
         if (before === game.players.length) {
-          return replyPrivate(interaction, "أنت غير مسجل");
+          return replyPrivate(
+            interaction,
+            "أنت غير مسجل"
+          );
         }
 
         await refreshLobby(game);
@@ -701,6 +831,7 @@ client.on("interactionCreate", async interaction => {
         );
       }
 
+      // بدء الروليت
       if (action === "start") {
         const allowed =
           interaction.user.id === game.hostId ||
@@ -714,24 +845,31 @@ client.on("interactionCreate", async interaction => {
         }
 
         if (game.started || game.ended) {
-          return replyPrivate(interaction, "الروليت بدأت بالفعل");
+          return replyPrivate(
+            interaction,
+            "الروليت بدأت بالفعل"
+          );
         }
 
         return startRoulette(interaction, game);
       }
 
+      // اختيار المتحكم
       if (action === "control") {
-        return openRouletteControl(interaction, game);
+        return openRouletteControl(
+          interaction,
+          game
+        );
       }
     }
 
-    // =================================
-    // ROULETTE SELECT MENU
-    // =================================
-
+    // قائمة اختيار اللاعب المطرود
     if (interaction.isStringSelectMenu()) {
       if (action === "eliminate") {
-        return eliminateRoulettePlayer(interaction, game);
+        return eliminateRoulettePlayer(
+          interaction,
+          game
+        );
       }
     }
 
